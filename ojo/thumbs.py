@@ -28,9 +28,8 @@ def _safe_thumbnail(filename, cached, width, height, kill_event):
             return imaging.folder_thumbnail(filename, cached, width, height, kill_event)
         else:
             return imaging.thumbnail(filename, cached, width, height)
-    except:
+    except Exception:
         logging.exception("Error creating thumb for %s, using error image", filename)
-        # caller will check whether the file was actually created
         return filename, get_failed_image() if os.path.isfile(filename) else None
 
 
@@ -40,6 +39,7 @@ class Thumbs:
         self.pool = None
         self.killed = False
         self.lock = threading.Lock()
+        self.processing_lock = threading.Lock()
 
     @staticmethod
     def get_thumbs_cache_dir(height):
@@ -59,7 +59,7 @@ class Thumbs:
             self.kill_event.set()
             self.thumbs_event.set()
             if self.pool:
-                logging.info("%s: Shutting down ThreaPoolExecutor...", self)
+                logging.info("%s: Shutting down ThreadPoolExecutor...", self)
                 self.pool.shutdown(wait=True)
                 self.pool = None
                 self.thread.join()
@@ -77,7 +77,6 @@ class Thumbs:
         self.thumbs_event = threading.Event()
 
         def _thumbs_thread():
-            # delay the start to give the caching thread some time to prepare next images
             start_time = time.time()
             while self.ojo.mode == "image" and time.time() - start_time < 2:
                 if self.killed:
@@ -87,11 +86,7 @@ class Thumbs:
             self.init_pool()
 
             cache_dir = self.get_thumbs_cache_dir(options["thumb_height"])
-            try:
-                if not os.path.exists(cache_dir):
-                    os.makedirs(cache_dir)
-            except Exception:
-                logging.exception("Could not create cache dir %s" % cache_dir)
+            os.makedirs(cache_dir, exist_ok=True)
 
             logging.info("Starting thumbs thread")
 
@@ -107,23 +102,20 @@ class Thumbs:
                     if self.killed:
                         return
 
-                    if len(self.processing) >= POOL_SIZE:
+                    with self.processing_lock:
+                        processing_count = len(self.processing)
+                    if processing_count >= POOL_SIZE:
                         break
 
-                    # pause thumbnailing while the user is actively cycling images:
-                    while time.time() - self.ojo.last_action_time < 1 and self.ojo.mode == "image":
+                    while time.time() - self.ojo.last_action_time < 0.5 and self.ojo.mode == "image":
                         if self.killed:
                             return
-                        time.sleep(0.2)
-
-                    # make the cycle less tight
-                    time.sleep(0.05)
+                        time.sleep(0.1)
 
                     try:
                         img = self.queue.pop(0)
                         self.add_thumbnail(img)
                     except IndexError:
-                        # caused by queue being modified, ignore
                         pass
                     except Exception:
                         logging.exception("Exception in thumbs thread:")
@@ -149,25 +141,22 @@ class Thumbs:
 
     @staticmethod
     def get_cached_thumbnail_path(filename, force_cache=False, thumb_height=None):
-        # Use gifs directly - webkit will handle transparency, animation, etc.
         if not force_cache and ext(filename) == ".gif":
             return filename
 
         if thumb_height is None:
             thumb_height = options["thumb_height"]
 
-        # we append modification time to ensure we're not using outdated cached images
         mtime = os.path.getmtime(filename)
-        hash = hashlib.md5(_bytes(filename + "{0:.2f}".format(mtime))).hexdigest()
-        # we use .2 precision to keep the same behavior of getmtime as under Python 2
+        h = hashlib.sha256(_bytes(filename + "{0:.2f}".format(mtime))).hexdigest()[:16]
         folder = os.path.dirname(filename)
         if folder.startswith(os.sep):
             folder = folder[1:]
         return os.path.join(
-            Thumbs.get_thumbs_cache_dir(thumb_height),  # cache folder root
-            folder,  # mirror the original directory structure
-            os.path.basename(filename) + "_" + hash + ".jpg",
-        )  # filename + hash of the name & time
+            Thumbs.get_thumbs_cache_dir(thumb_height),
+            folder,
+            os.path.basename(filename) + "_" + h + ".jpg",
+        )
 
     @staticmethod
     def get_folder_thumbnail_path(folder):
@@ -176,31 +165,28 @@ class Thumbs:
 
         folder = os.path.abspath(folder)
         mtime = os.path.getmtime(folder)
-        hash = hashlib.md5(_bytes(folder + "{0:.2f}".format(mtime))).hexdigest()
+        h = hashlib.sha256(_bytes(folder + "{0:.2f}".format(mtime))).hexdigest()[:16]
 
         parent = os.path.dirname(folder)
         if parent.startswith(os.sep):
             parent = parent[1:]
 
         return os.path.join(
-            Thumbs.get_folderthumbs_cache_dir(
-                options["thumb_height"]
-            ),  # folderthumbs cache folder root
-            parent,  # mirror the original directory structure
-            os.path.basename(folder) + "_" + hash + ".png",
-        )  # filename + hash of the name
+            Thumbs.get_folderthumbs_cache_dir(options["thumb_height"]),
+            parent,
+            os.path.basename(folder) + "_" + h + ".png",
+        )
 
     def on_thumb_ready(self, img, thumb_path):
-        try:
-            self.processing.remove(img)
-        except:
-            logging.warning(f"on_thumb_ready: {img} was not present in the 'processing' set")
+        with self.processing_lock:
+            self.processing.discard(img)
         self.thumbs_event.set()
         if thumb_path:
             self.ojo.on_thumb_ready(img, thumb_path)
 
     def on_thumb_failed(self, img, thumb_path):
-        self.processing.remove(img)
+        with self.processing_lock:
+            self.processing.discard(img)
         self.thumbs_event.set()
         self.ojo.on_thumb_failed(img, thumb_path)
 
@@ -209,7 +195,8 @@ class Thumbs:
         self.prepare_thumbnail(img, 3 * th, th)
 
     def prepare_thumbnail(self, filename, width, height):
-        self.processing.add(filename)
+        with self.processing_lock:
+            self.processing.add(filename)
 
         is_folder = os.path.isdir(filename)
         cached = (
@@ -219,20 +206,26 @@ class Thumbs:
         )
 
         def _thumbnail_ready(future):
-            filename, thumb_path = future.result()
-
-            if thumb_path is None:
-                # valid situation for folder thumbs
-                self.on_thumb_ready(filename, None)
-            elif not os.path.isfile(thumb_path) or not os.path.getsize(thumb_path):
-                self.on_thumb_failed(filename, "Could not create thumbnail")
-            else:
-                self.on_thumb_ready(filename, thumb_path)
+            try:
+                filename, thumb_path = future.result()
+                if thumb_path is None:
+                    self.on_thumb_ready(filename, None)
+                elif not os.path.isfile(thumb_path) or not os.path.getsize(thumb_path):
+                    self.on_thumb_failed(filename, "Could not create thumbnail")
+                else:
+                    self.on_thumb_ready(filename, thumb_path)
+            except Exception:
+                logging.exception("Thumbnail future failed for %s", filename)
+                with self.processing_lock:
+                    self.processing.discard(filename)
+                self.thumbs_event.set()
 
         if self.killed:
             return
 
-        future = self.pool.submit(_safe_thumbnail, filename, cached, width, height, self.kill_event)
+        future = self.pool.submit(
+            _safe_thumbnail, filename, cached, width, height, self.kill_event
+        )
         future.add_done_callback(_thumbnail_ready)
 
     def clear_thumbnails(self, folder):
@@ -247,4 +240,4 @@ class Thumbs:
                 try:
                     os.unlink(cached)
                 except IOError:
-                    logging.exception("Could not delete %s" % cached)
+                    logging.exception("Could not delete %s", cached)

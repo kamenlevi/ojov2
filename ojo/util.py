@@ -1,9 +1,9 @@
 import logging
 import os
-import urllib.request
 import threading
+import urllib.request
 
-from gi.repository import Gio, GLib, Gdk, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 from ojo.ojoconfig import get_data_file
 
 
@@ -49,7 +49,7 @@ def get_folder_icon(path, size):
 def get_icon_path(icon_name, size, fallback="folder"):
     icon = Gtk.IconTheme.get_default().lookup_icon(icon_name, size, 0)
     if not icon:
-        logging.warning("Could not find icon for name " + icon_name)
+        logging.warning("Could not find icon for name %s", icon_name)
         icon = Gtk.IconTheme.get_default().lookup_icon(fallback, size, 0)
     return icon.get_filename()
 
@@ -71,10 +71,8 @@ def get_xdg_pictures_folder():
                 "Could not get path to Pictures folder. Defaulting to ~/Pictures."
             )
         return pics_folder
-    except:
-        logging.exception(
-            lambda: "Could not get path to Pictures folder. Defaulting to ~/Pictures."
-        )
+    except Exception:
+        logging.exception("Could not get path to Pictures folder")
         return os.path.expanduser("~/Pictures")
 
 
@@ -83,9 +81,7 @@ def get_failed_image():
 
 
 def makedirs(path):
-    if not os.path.isdir(path):
-        logging.info("Creating folder %s" % path)
-        os.makedirs(path)
+    os.makedirs(path, exist_ok=True)
     return path
 
 
@@ -94,16 +90,16 @@ def path2url(path):
 
 
 def url2path(url):
-    return urllib.request.url2pathname(url)[7:]
+    if url.startswith("file://"):
+        return urllib.request.url2pathname(url[7:])
+    return urllib.request.url2pathname(url)
 
 
 def escape_gtk(fn):
     def escape_gtk_fn(*args, **kwargs):
         def _go():
             fn(*args, **kwargs)
-
         threading.Timer(0, _go).start()
-
     return escape_gtk_fn
 
 
@@ -116,30 +112,28 @@ def human_size(num_bytes):
 
 
 def make_transparent(widget, color="rgba(0, 0, 0, 0)"):
-    rgba = Gdk.RGBA()
-    rgba.parse(color)
-    widget.override_background_color(Gtk.StateFlags.NORMAL, rgba)
+    css_provider = Gtk.CssProvider()
+    css_provider.load_from_data(
+        ("* { background-color: %s; }" % color).encode("utf-8")
+    )
+    style_context = widget.get_style_context()
+    style_context.add_provider(
+        css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
 
 
 def debounce(wait):
-    """ Decorator that will postpone a functions
-        execution until after wait seconds
-        have elapsed since the last time it was invoked. """
-
     def decorator(fn):
         def debounced(*args, **kwargs):
             def call_it():
                 fn(*args, **kwargs)
-
             try:
                 debounced.t.cancel()
-            except (AttributeError):
+            except AttributeError:
                 pass
             debounced.t = threading.Timer(wait, call_it)
             debounced.t.start()
-
         return debounced
-
     return decorator
 
 

@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 
@@ -37,9 +38,6 @@ class Places:
         return self.places
 
     def refresh_places(self, *args):
-        # similar logic to how Nautilus does it
-        # (https://github.com/GNOME/nautilus/blob/master/src/gtk/nautilusgtkplacesview.c)
-
         self.places = []
 
         for drive in self.vm.get_connected_drives():
@@ -81,20 +79,25 @@ class Places:
 
     def add_volume(self, volume):
         mount = volume.get_mount()
-        if not mount:  # TODO Nautilus here also uses "or mount.is_shadowed()"?
+        if not mount:
             if volume.can_mount():
-                volume_id = volume.get_identifier(Gio.VOLUME_IDENTIFIER_KIND_UNIX_DEVICE)
-                self.places.append(
-                    {
-                        "label": volume.get_name(),
-                        "not_mounted": True,
-                        "mount_id": volume_id,
-                        "icon": self.get_icon(volume),
-                    }
+                volume_id = volume.get_identifier(
+                    Gio.VOLUME_IDENTIFIER_KIND_UNIX_DEVICE
                 )
+                if volume_id:
+                    self.places.append(
+                        {
+                            "label": volume.get_name(),
+                            "not_mounted": True,
+                            "mount_id": volume_id,
+                            "icon": self.get_icon(volume),
+                        }
+                    )
 
     def add_mount(self, mount):
         path = mount.get_default_location().get_path()
+        if path is None:
+            return
         self.places.append(
             {
                 "path": path,
@@ -108,30 +111,33 @@ class Places:
     def get_icon(self, g_item):
         try:
             icon_name = g_item.get_icon().get_names()[0]
-        except:
+        except (IndexError, AttributeError):
             icon_name = "drive-harddisk"
         return util.get_icon_path(icon_name, self.icon_size, fallback="drive-harddisk")
 
     def mount_volume(self, volume_id, on_mount, on_mount_argument=None):
         def _on_mounted(volume, *args):
-
             path = volume.get_mount().get_default_location().get_path()
 
-            # wait up to 2 sec for the mount path to be readable
             wait_start = time.time()
             while time.time() - wait_start < 2:
                 try:
                     os.listdir(path)
                     break
-                except:
+                except OSError:
                     time.sleep(0.2)
 
             on_mount(path, on_mount_argument)
 
         def _go():
             for volume in self.vm.get_volumes():
-                if volume.get_identifier(Gio.VOLUME_IDENTIFIER_KIND_UNIX_DEVICE) == volume_id:
-                    volume.mount(Gio.MountMountFlags.NONE, None, None, _on_mounted, None)
+                if (
+                    volume.get_identifier(Gio.VOLUME_IDENTIFIER_KIND_UNIX_DEVICE)
+                    == volume_id
+                ):
+                    volume.mount(
+                        Gio.MountMountFlags.NONE, None, None, _on_mounted, None
+                    )
 
         GObject.idle_add(_go)
 
@@ -145,10 +151,10 @@ class Places:
 
                     def _on_unmount(*args):
                         success = True
-                        for mount in self.vm.get_mounts():
+                        for m in self.vm.get_mounts():
                             if (
-                                not mount.is_shadowed()
-                                and mount.get_default_location().get_path() == mount_path
+                                not m.is_shadowed()
+                                and m.get_default_location().get_path() == mount_path
                             ):
                                 success = False
                         if on_unmount:

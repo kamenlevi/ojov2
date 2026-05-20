@@ -496,3 +496,47 @@ div.holder img {
   color: black;
   font-size: 1rem;
 }
+
+/* Multi-select */
+.item.multi-selected {
+  outline: 3px solid #5bc0de;
+  outline-offset: -3px;
+  opacity: 0.85;
+}
+
+.item.multi-selected.selected {
+  outline-color: #f07746;
+  opacity: 1;
+}
+
+#multi-select-indicator {
+  margin-left: 15pt;
+  color: #5bc0de;
+  font-weight: bold;
+  font-size: 0.9rem;
+}
+
+/* Context menu */
+#context-menu {
+  position: fixed;
+  z-index: 10000;
+  background: #3d3c38;
+  border: 1px solid #575450;
+  box-shadow: 3pt 3pt 8pt rgba(0, 0, 0, 0.5);
+  border-radius: 4pt;
+  min-width: 160pt;
+  padding: 4pt 0;
+}
+
+.context-menu-item {
+  padding: 8pt 16pt;
+  color: #d3d0c5;
+  cursor: pointer;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.context-menu-item:hover {
+  background: #f07746;
+  color: white;
+}

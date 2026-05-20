@@ -1,6 +1,14 @@
+import logging
+
+import gi
+
+try:
+    gi.require_version("WebKit2", "4.1")
+except ValueError:
+    gi.require_version("WebKit2", "4.0")
+
 from gi.repository import WebKit2, GObject
 
-import logging
 from ojo import util
 from ojo import ojoconfig
 
@@ -28,18 +36,16 @@ class WebView:
             all_commands += commands
 
         if self.is_loaded:
-
             def _do_queue():
-                while self.js_queue:
-                    queued = self.js_queue.pop(0)
-                    self.web_view.run_javascript(queued, None, None, None)
-                for cmd in all_commands:
-                    self.web_view.run_javascript(cmd, None, None, None)
+                batch = list(self.js_queue) + all_commands
+                self.js_queue.clear()
+                if batch:
+                    combined = ";\n".join(batch)
+                    self.web_view.run_javascript(combined, None, None, None)
 
             GObject.idle_add(_do_queue)
         else:
             for cmd in all_commands:
-                logging.debug("Postponing js: " + cmd)
                 self.js_queue.append(cmd)
             GObject.timeout_add(100, lambda: self.js())
 
@@ -50,12 +56,12 @@ class WebView:
         def nav(wv, dialog):
             try:
                 command = dialog.get_message()
-                logging.debug("Received command: " + command)
+                logging.debug("Received command: %s", command)
                 if on_action_fn and command:
-                    command = command[command.index("|") + 1 :]
+                    command = command[command.index("|") + 1:]
                     index = command.index(":")
                     action = command[:index]
-                    argument = command[index + 1 :]
+                    argument = command[index + 1:]
                     on_action_fn(action, argument)
             finally:
                 return True

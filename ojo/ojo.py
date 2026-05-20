@@ -20,17 +20,20 @@ import gi  # isort:skip
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
-gi.require_version("WebKit2", "4.0")
+try:
+    gi.require_version("WebKit2", "4.1")
+except ValueError:
+    gi.require_version("WebKit2", "4.0")
 gi.require_version("GExiv2", "0.10")
 from gi.repository import Gdk, GdkPixbuf, GObject, Gtk  # isort:skip
 # fmt: on
 
 
 from datetime import datetime
+import argparse
 import gc
 import json
 import logging
-import optparse
 import os
 import queue
 import signal
@@ -39,7 +42,7 @@ import threading
 import time
 from collections import OrderedDict
 
-from ojo import config, imaging, ojoconfig, thumbs, util, webview
+from ojo import config, fileops, imaging, ojoconfig, thumbs, util, webview
 from ojo.config import options
 from ojo.imaging import folder_thumb_height, get_pixbuf, is_image, list_images
 from ojo.metadata import metadata
@@ -75,7 +78,10 @@ class OjoThread(threading.Thread):
         try:
             super().run()
         finally:
-            self.ojo.threads.remove(self)
+            try:
+                self.ojo.threads.remove(self)
+            except ValueError:
+                pass
             logging.debug("Threads count: %d", len(self.ojo.threads))
 
 
@@ -93,35 +99,48 @@ class OjoTimer(threading.Timer):
         try:
             super().run()
         finally:
-            self.ojo.threads.remove(self)
+            try:
+                self.ojo.threads.remove(self)
+            except ValueError:
+                pass
 
 
 class Ojo:
     def parse_command_line(self):
-        # Support for command line options.
-        parser = optparse.OptionParser(
-            version="%%prog %s" % ojoconfig.__version__, usage="ojo [options]"
+        parser = argparse.ArgumentParser(
+            prog="ojo",
+            description="A fast image viewer with RAW support for Linux",
         )
-        parser.add_option(
-            "-d",
-            "--debug",
+        parser.add_argument(
+            "-d", "--debug",
             dest="debug_mode",
             action="store_true",
             help="Print the maximum debugging info (implies -vv)",
         )
-        parser.add_option(
-            "-v",
-            "--verbose",
+        parser.add_argument(
+            "-v", "--verbose",
             dest="logging_level",
             action="count",
-            help="set error_level output to warning, info, and then debug",
+            default=0,
+            help="Increase verbosity (can be repeated)",
         )
-        parser.set_defaults(logging_level=0)
-        (self.command_options, self.command_args) = parser.parse_args()
-        self.command_args = [os.path.expanduser(p) for p in self.command_args]
+        parser.add_argument(
+            "--quit-on-focus-out",
+            action="store_true",
+            help="Quit when focus is lost",
+        )
+        parser.add_argument(
+            "path",
+            nargs="?",
+            default=None,
+            help="File or folder to open",
+        )
+        self.command_options = parser.parse_args()
+        self.command_args = []
+        if self.command_options.path:
+            self.command_args = [os.path.expanduser(self.command_options.path)]
 
     def setup_logging(self):
-        # set the verbosity
         if self.command_options.debug_mode:
             self.command_options.logging_level = 3
         logging.basicConfig(
@@ -132,7 +151,6 @@ class Ojo:
         )
 
     def __init__(self):
-        # Fix a problem with WebView on Wayland (https://bugs.webkit.org/show_bug.cgi?id=238513#c0)
         os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
 
         self.lock = threading.Lock()
@@ -149,11 +167,11 @@ class Ojo:
             path = os.path.realpath(self.command_args[0])
         else:
             path = _u(options["folder"])
-        logging.info("Started with: %s" % path)
+        logging.info("Started with: %s", path)
         if not os.path.exists(path):
             logging.warning(
-                "%s does not exist, reverting to %s"
-                % (path, util.get_xdg_pictures_folder())
+                "%s does not exist, reverting to %s",
+                path, util.get_xdg_pictures_folder(),
             )
             path = util.get_xdg_pictures_folder()
 
@@ -167,9 +185,8 @@ class Ojo:
 
         self.scroll_window = Gtk.ScrolledWindow()
         self.image = Gtk.Image()
-        self.scroll_window.add_with_viewport(self.image)
+        self.scroll_window.add(self.image)
         util.make_transparent(self.scroll_window)
-        util.make_transparent(self.scroll_window.get_child())
 
         self.box = Gtk.VBox()
         self.box.add(self.scroll_window)
@@ -197,7 +214,7 @@ class Ojo:
         self.pix_cache = {
             False: OrderedDict(),
             True: OrderedDict(),
-        }  # keyed by "zoomed" property
+        }
         self.current_preparing = None
         self.manually_resized = False
 
@@ -228,11 +245,7 @@ class Ojo:
             self.last_automatic_resize = time.time()
             self.window.resize(*self.get_recommended_size())
 
-        GObject.threads_init()
-        Gdk.threads_init()
-        Gdk.threads_enter()
         Gtk.main()
-        Gdk.threads_leave()
 
     def update_components_visibility(self):
         self.box.set_visible(True)
@@ -284,14 +297,14 @@ class Ojo:
 
     def update_zoom_scrolling(self):
         if self.zoom:
-            if not self.zoom_x_percent is None:
+            if self.zoom_x_percent is not None:
                 ha = self.scroll_window.get_hadjustment()
                 ha.set_value(
                     self.zoom_x_percent
                     * (ha.get_upper() - ha.get_page_size() - ha.get_lower())
                 )
                 self.zoom_x_percent = None
-            if not self.zoom_y_percent is None:
+            if self.zoom_y_percent is not None:
                 va = self.scroll_window.get_vadjustment()
                 va.set_value(
                     self.zoom_y_percent
@@ -303,17 +316,17 @@ class Ojo:
 
     def show(self, filename=None, quick=False):
         filename = filename or self.selected
-        logging.info("Showing " + filename)
+        logging.info("Showing %s", filename)
 
         if not quick and self.is_command(filename):
-            self.on_command(self.selected[self.selected.index(":") + 1 :])
+            self.on_command(self.selected[self.selected.index(":") + 1:])
         elif os.path.isdir(filename):
             self.change_to_folder(filename)
         elif is_image(filename):
             self.register_action()
             self.shown = filename
             self.selected = self.shown
-            self.window.set_title(f"ojo - {self.shown}")
+            self.window.set_title("ojo - %s" % self.shown)
             self.refresh_image()
 
             if not quick:
@@ -349,23 +362,29 @@ class Ojo:
 
     def get_image_list(self):
         images = list_images(self.folder)
-        dates = {}
         if not options["show_hidden"]:
             images = [f for f in images if not os.path.basename(f).startswith(".")]
+
+        stat_cache = {}
+
+        def get_stat(f):
+            if f not in stat_cache:
+                stat_cache[f] = os.stat(f)
+            return stat_cache[f]
 
         if options["sort_by"] == "extension":
             key = lambda f: (ext(f) + "_" + os.path.basename(f)).lower()
         elif options["sort_by"] == "name":
             key = lambda f: os.path.basename(f).lower()
         elif options["sort_by"] == "date":
-            key = lambda f: os.stat(f).st_mtime
+            key = lambda f: get_stat(f).st_mtime
         elif options["sort_by"] == "exif_date":
             dates = {
                 image: self._exif_timestamp_fallback_mtime(image) for image in images
             }
             key = lambda f: dates[f]
         elif options["sort_by"] == "size":
-            key = lambda f: os.stat(f).st_size
+            key = lambda f: get_stat(f).st_size
         else:
             key = lambda f: f
 
@@ -380,8 +399,8 @@ class Ojo:
             sort_by = options["sort_by"]
 
         if sort_by == "extension":
-            ext = os.path.splitext(image)[1][1:].upper()
-            return ext if ext else "No extension"
+            extension = os.path.splitext(image)[1][1:].upper()
+            return extension if extension else "No extension"
         elif sort_by == "date":
             ts = os.stat(image).st_mtime
             return self._format_date(ts)
@@ -402,12 +421,12 @@ class Ojo:
         try:
             m = metadata.get(filename)
             exif_date = m["exif"].get("DateTimeOriginal", {"val": None})["val"]
-        except:
+        except Exception:
             pass
         if exif_date:
             try:
                 return datetime.strptime(exif_date, EXIF_DATE_FORMAT).timestamp()
-            except:
+            except Exception:
                 logging.exception("Could not parse EXIF date")
         return os.stat(filename).st_mtime
 
@@ -462,13 +481,13 @@ class Ojo:
         path = os.path.realpath(path)
         options["folder"] = path
         config.save_options()
-        logging.info("Setting folder %s" % path)
+        logging.info("Setting folder %s", path)
         same = path == getattr(self, "folder", None)
         self.folder = path
         if modify_history_position is None:
             if not same:
                 self.folder_history = self.folder_history[
-                    self.folder_history_position :
+                    self.folder_history_position:
                 ]
                 self.folder_history.insert(0, self.folder)
                 self.folder_history_position = 0
@@ -516,7 +535,6 @@ class Ojo:
             self.change_to_folder(self.get_parent_folder())
 
     def change_to_folder(self, path, modify_history_position=None, on_ready=None):
-        # make sure we fail early if there are permission or mounting issues:
         try:
             os.listdir(path)
         except OSError:
@@ -528,10 +546,8 @@ class Ojo:
             self.pix_cache[False].clear()
             self.pix_cache[True].clear()
 
-            # TODO: we may want to call metadata.clear_cache() here, or use a LRU policy for it
-
             collected = gc.collect()
-            logging.debug("GC collected: %d" % collected)
+            logging.debug("GC collected: %d", collected)
 
             old_folder = self.folder
             self.set_folder(path, modify_history_position, bypass_search=True)
@@ -548,7 +564,6 @@ class Ojo:
             self.select_in_browser(self.selected)
 
         def _go_locked():
-            # use a lock so we only have one change_folder operation running at a time
             with self.action_lock:
                 _go()
 
@@ -609,8 +624,8 @@ class Ojo:
             try:
                 self.show_loading_folder_msg()
                 self.set_folder(os.path.dirname(self.selected))
-            except OSError as e:
-                logging.exception("Could not open %s" % self.selected)
+            except OSError:
+                logging.exception("Could not open %s", self.selected)
                 self.selected = util.get_xdg_pictures_folder()
                 self.set_folder(self.selected)
 
@@ -619,7 +634,7 @@ class Ojo:
 
         self.window.connect("delete-event", self.exit)
         self.window.connect("key-press-event", self.safe(self.process_key))
-        if "--quit-on-focus-out" in sys.argv:
+        if self.command_options.quit_on_focus_out:
             self.window.connect("focus-out-event", self.exit)
         self.window.connect("button-press-event", self.mousedown)
         self.last_mouseup_time = 0
@@ -678,7 +693,7 @@ class Ojo:
                 exif_info += "|" + exif["Model"]["val"]
             if window_width >= 1400 and "LensType" in exif:
                 exif_info += "|" + exif["LensType"]["val"]
-        except:
+        except Exception:
             exif_info = "No EXIF info"
         return {
             "filename": meta["filename"],
@@ -743,6 +758,95 @@ class Ojo:
             self.unmount(argument)
         elif action == "ojo-exit":
             self.exit()
+        elif action == "ojo-fileop":
+            self.handle_file_operation(argument)
+
+    def handle_file_operation(self, argument):
+        parts = argument.split("|", 1)
+        op = parts[0]
+        data = json.loads(parts[1]) if len(parts) > 1 else {}
+
+        files = [util.url2path(f) for f in data.get("files", [])]
+        if not files:
+            return
+
+        if op == "delete":
+            self._do_delete_files(files)
+        elif op == "trash":
+            self._do_trash_files(files)
+        elif op == "move":
+            self._do_move_files(files)
+        elif op == "copy":
+            self._do_copy_files(files)
+
+    def _do_delete_files(self, files):
+        def on_done(success, result):
+            if success:
+                self.change_to_folder(self.folder, self.folder_history_position)
+                self.js('show_error("Deleted %d file(s)")' % len(result))
+            else:
+                self.js('show_error("Delete failed: %s")' % str(result))
+
+        fileops.delete_files(files, callback=on_done)
+
+    def _do_trash_files(self, files):
+        def on_done(success, result):
+            if success:
+                self.change_to_folder(self.folder, self.folder_history_position)
+                self.js('show_error("Trashed %d file(s)")' % len(result))
+            else:
+                self.js('show_error("Trash failed: %s")' % str(result))
+
+        fileops.trash_files(files, callback=on_done)
+
+    def _do_move_files(self, files):
+        dialog = Gtk.FileChooserDialog(
+            title="Move to...",
+            parent=self.window,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            "Move", Gtk.ResponseType.OK,
+        )
+        dialog.set_current_folder(self.folder)
+        response = dialog.run()
+        dest = dialog.get_filename()
+        dialog.destroy()
+
+        if response == Gtk.ResponseType.OK and dest:
+            def on_done(success, result):
+                if success:
+                    self.change_to_folder(self.folder, self.folder_history_position)
+                    self.js('show_error("Moved %d file(s)")' % len(result))
+                else:
+                    self.js('show_error("Move failed: %s")' % str(result))
+
+            fileops.move_files(files, dest, callback=on_done)
+
+    def _do_copy_files(self, files):
+        dialog = Gtk.FileChooserDialog(
+            title="Copy to...",
+            parent=self.window,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            "Copy", Gtk.ResponseType.OK,
+        )
+        dialog.set_current_folder(self.folder)
+        response = dialog.run()
+        dest = dialog.get_filename()
+        dialog.destroy()
+
+        if response == Gtk.ResponseType.OK and dest:
+            def on_done(success, result):
+                if success:
+                    self.js('show_error("Copied %d file(s)")' % len(result))
+                else:
+                    self.js('show_error("Copy failed: %s")' % str(result))
+
+            fileops.copy_files(files, dest, callback=on_done)
 
     def on_search(self, text):
         self.search_text = text
@@ -767,7 +871,7 @@ class Ojo:
                     search = self.search_text
 
                     def _on_ready():
-                        self.search_text = search[search.rfind("/") + 1 :]
+                        self.search_text = search[search.rfind("/") + 1:]
                         if is_image(search) or (
                             os.path.isdir(search) and os.path.normpath(search) != path
                         ):
@@ -842,7 +946,7 @@ class Ojo:
             try:
                 icon_url = util.path2url(util.get_icon_path(icon, 16))
             except Exception:
-                logging.exception("Could not get icon %s" % icon)
+                logging.exception("Could not get icon %s", icon)
                 icon_url = None
         return {
             "type": "command",
@@ -874,7 +978,7 @@ class Ojo:
         }
         cmd = parts[0]
         args = parts[1:]
-        if not cmd in m:
+        if cmd not in m:
             raise Exception("Unknown command '%s'" % cmd)
         m[cmd](*args)
 
@@ -920,7 +1024,7 @@ class Ojo:
                 0,
                 {
                     "path": util.path2url(folder),
-                    "name": f" {name or '/'} ",
+                    "name": " %s " % (name or "/"),
                 },
             )
             folder = util.get_parent(folder)
@@ -1095,8 +1199,8 @@ class Ojo:
                 os.listdir(self.folder)
             except OSError:
                 logging.warning(
-                    "%s not accessible anymore, reverting to %s"
-                    % (self.folder, util.get_xdg_pictures_folder())
+                    "%s not accessible anymore, reverting to %s",
+                    self.folder, util.get_xdg_pictures_folder(),
                 )
                 self.change_to_folder(util.get_xdg_pictures_folder())
                 return
@@ -1295,7 +1399,6 @@ class Ojo:
 
         def _prepare_thread():
             def _render_folders():
-                # this call queries GTK icons, needs to run on GTK thread
                 folder_info = self.build_folder_info()
 
                 if (
@@ -1336,6 +1439,7 @@ class Ojo:
                 % (len(self.images), folder_size, latest_date)
             )
 
+            batch_commands = []
             last_group = None
             for img in self.images:
                 if self.killed:
@@ -1349,7 +1453,7 @@ class Ojo:
                     if groups_enabled:
                         group = self.get_group_key(img, options["sort_by"])
                         if group != last_group:
-                            self.js(
+                            batch_commands.append(
                                 "add_group('%s', %s)"
                                 % (group, "true" if last_group is None else "false")
                             )
@@ -1361,11 +1465,9 @@ class Ojo:
                     ):
                         return
 
-                    time.sleep(0.001)
-
                     cached = Thumbs.get_cached_thumbnail_path(img)
                     if os.path.exists(cached):
-                        self.js(
+                        batch_commands.append(
                             "add_image_div('%s', '%s', '%s', %s, %s, '%s', '%s')"
                             % (
                                 util.path2url(thread_folder),
@@ -1385,15 +1487,12 @@ class Ojo:
                         try:
                             meta = metadata.get(img)
                             info = self.get_file_info(meta)
-
                             w, h = meta["width"], meta["height"]
                             thumb_width = float(w) * min(h, thumbh) / h
-                        except:
-                            thumb_width = (
-                                190  # best to match the width of the failed image
-                            )
+                        except Exception:
+                            thumb_width = 190
 
-                        self.js(
+                        batch_commands.append(
                             "add_image_div('%s', '%s', '%s', %s, %s, '%s', undefined, %f)"
                             % (
                                 util.path2url(thread_folder),
@@ -1407,14 +1506,22 @@ class Ojo:
                         )
 
                         if info:
-                            self.js(
+                            batch_commands.append(
                                 "set_file_info('%s', %s, %d)"
                                 % (util.path2url(img), json.dumps(info), thumb_width)
                             )
+
+                    if len(batch_commands) >= 50:
+                        self.js(commands=batch_commands)
+                        batch_commands = []
+
                 except Exception:
                     logging.exception(
                         "Error in render_folder_view._prepare_thread for %s", img
                     )
+
+            if batch_commands:
+                self.js(commands=batch_commands)
 
             self.select_in_browser(self.selected)
 
@@ -1425,29 +1532,19 @@ class Ojo:
     def build_folder_info(self):
         categories = []
 
-        # Navigation
         categories.append(self.build_navigation_category())
 
-        # Parent folder
         parent_category = self.build_parent_category()
         if parent_category:
             categories.append(parent_category)
 
-        # Subfolders
         subfolders_category = self.build_subfolders_category()
         if subfolders_category:
             categories.append(subfolders_category)
 
-        # Places
         categories.append(self.build_places_category())
-
-        # Bookmarks
         categories.append(self.build_bookmarks_category())
-
-        # Recent folders
         categories.append(self.build_recent_category())
-
-        # Options
         categories.append(self.build_options_category())
 
         folder_info = {"crumbs": self.get_crumbs(), "categories": categories}
@@ -1463,7 +1560,7 @@ class Ojo:
                 continue
             f = self.images[pos + i]
             if f not in self.pix_cache[self.zoom]:
-                logging.info("Caching around: file %s, zoomed %s" % (f, self.zoom))
+                logging.info("Caching around: file %s, zoomed %s", f, self.zoom)
                 self.cache_queue.put((f, self.zoom))
 
     def start_cache_thread(self):
@@ -1480,9 +1577,9 @@ class Ojo:
             logging.info("Starting cache thread")
             while not self.killed:
                 if len(self.pix_cache[False]) > CACHE_SIZE:
-                    _reduce_to_latest(self.pix_cache[False], CACHE_SIZE / 2)
+                    _reduce_to_latest(self.pix_cache[False], CACHE_SIZE // 2)
                 if len(self.pix_cache[True]) > CACHE_SIZE:
-                    _reduce_to_latest(self.pix_cache[True], CACHE_SIZE / 2)
+                    _reduce_to_latest(self.pix_cache[True], CACHE_SIZE // 2)
 
                 path, zoom = self.cache_queue.get()
                 if self.killed:
@@ -1493,13 +1590,13 @@ class Ojo:
                 try:
                     if path not in self.pix_cache[zoom]:
                         logging.debug(
-                            "Cache thread loads file %s, zoomed %s" % (path, zoom)
+                            "Cache thread loads file %s, zoomed %s", path, zoom
                         )
                         self.current_preparing = path, zoom
                         try:
                             self.get_pixbuf(path, force=True, zoom=zoom)
                         except Exception:
-                            logging.exception("Could not cache file " + path)
+                            logging.exception("Could not cache file %s", path)
                         finally:
                             self.current_preparing = None
                             self.preparing_event.set()
@@ -1513,7 +1610,6 @@ class Ojo:
             if not self.folder or os.path.normpath(
                 os.path.dirname(img)
             ) != os.path.normpath(self.folder):
-                # ignore thumbs that were returned after the folder was changed
                 return
             self.js(
                 "add_image('%s', '%s')"
@@ -1530,14 +1626,14 @@ class Ojo:
 
     def on_thumb_failed(self, img, error_msg):
         self.js("remove_image_div('%s')" % util.path2url(img))
-        logging.warning("Could not add thumb for " + img)
+        logging.warning("Could not add thumb for %s", img)
 
     def set_margins(self, margin):
         self.margin = margin
 
         def _f():
-            self.scroll_window.set_margin_right(margin)
-            self.scroll_window.set_margin_left(margin)
+            self.scroll_window.set_margin_end(margin)
+            self.scroll_window.set_margin_start(margin)
             self.scroll_window.set_margin_bottom(margin)
             self.scroll_window.set_margin_top(margin)
 
@@ -1617,7 +1713,7 @@ class Ojo:
 
     def go(self, direction, start_position=None):
         search = getattr(self, "search_text", "")
-        search = search[search.rfind("/") + 1 :]
+        search = search[search.rfind("/") + 1:]
         words = [w.lower() for w in search.split(" ") if w]
 
         applicable = (
@@ -1630,7 +1726,6 @@ class Ojo:
                 or all((self.get_group_key(f) or "").find(w) >= 0 for w in words)
             ]
         )
-        filename = None
         position = (
             start_position - direction
             if start_position is not None
@@ -1643,7 +1738,7 @@ class Ojo:
             try:
                 self.show(filename)
             except Exception:
-                logging.exception("go: Could not show %s" % filename)
+                logging.exception("go: Could not show %s", filename)
                 GObject.idle_add(lambda: self.go(direction))
 
         GObject.idle_add(_f)
@@ -1661,7 +1756,6 @@ class Ojo:
             if not options["fullscreen"]:
                 width = getattr(self, "last_windowed_image_width", None)
                 height = getattr(self, "last_windowed_image_height", None)
-            # caches the new image before we start changing sizes
             self.get_pixbuf(self.shown, force=True, width=width, height=height)
 
         self.update_margins()
@@ -1721,7 +1815,7 @@ class Ojo:
             elif self.mode == "folder":
                 self.been_in_folder_mode = True
                 self.shown = None
-                self.window.set_title(f"ojo - {self.folder}")
+                self.window.set_title("ojo - %s" % self.folder)
                 if hasattr(self, "browser"):
                     self.browser.grab_focus()
 
@@ -1736,9 +1830,6 @@ class Ojo:
         GObject.idle_add(_go)
 
     def exit(self, *args):
-        """
-        Makes sure we'll exit regardless of GTK/multithreading/multiprocessing hiccups
-        """
         logging.info("Exiting, closing window...")
         self.window.hide()
         logging.info("Window closed")
@@ -1796,10 +1887,7 @@ class Ojo:
 
     def process_key(self, widget=None, event=None, key=None, skip_browser=False):
         if event:
-            # prevent processing duplicate events that happen sometimes when focusing web_view
             if event.time == self.last_key_event_time:
-                # keypress events seem to come two at a time, at least in Ubuntu 22.04
-                # this logic would ignore every second event, and reset state afterwards
                 self.last_key_event_time = None
                 return
 
@@ -1827,7 +1915,7 @@ class Ojo:
                 )
                 try:
                     os.unlink(folder_thumb_path)
-                except:
+                except OSError:
                     pass
                 self.folder_thumbs.priority_thumbs([folder_thumb_path])
             self.show(self.selected if self.mode == "image" else self.folder)
@@ -1835,9 +1923,7 @@ class Ojo:
             if self.mode == "image":
                 self.set_mode("folder")
             else:
-                prev = (
-                    self.selected
-                )  # save selected from before the action, as it might change it
+                prev = self.selected
                 self.show()
                 if os.path.isfile(prev):
                     self.set_mode("image")
@@ -1853,6 +1939,9 @@ class Ojo:
             event, [40], mask=Gdk.ModifierType.CONTROL_MASK
         ):  # Ctrl-D
             self.toggle_window_decorated()
+        elif key == "Delete":
+            if self.mode == "folder" and self.selected and os.path.isfile(self.selected):
+                self._do_trash_files([self.selected])
         elif self.mode == "folder":
             if hasattr(self, "browser"):
                 self.browser.grab_focus()
@@ -2051,7 +2140,7 @@ class Ojo:
         if filename in self.pix_cache[zoom]:
             cached = self.pix_cache[zoom][filename]
             if cached[1] == width:
-                logging.info("Cache hit: " + filename)
+                logging.info("Cache hit: %s", filename)
                 return cached[0]
 
         meta = metadata.get(filename)
@@ -2067,9 +2156,7 @@ class Ojo:
         pixbuf = get_pixbuf(filename, target_width, target_height)
 
         if filename in self.pix_cache[zoom]:
-            del self.pix_cache[zoom][
-                filename
-            ]  # we use OrderedDict for LRU, this makes sure filename will now be last
+            del self.pix_cache[zoom][filename]
         self.pix_cache[zoom][filename] = pixbuf, width, time.time()
 
         return pixbuf

@@ -1,10 +1,11 @@
+import collections
 import logging
 import os
-from datetime import datetime
 
 from ojo.util import ext
-
 from ojo import imaging
+
+CACHE_MAX_SIZE = 5000
 
 
 def needs_rotation(meta):
@@ -14,26 +15,30 @@ def needs_rotation(meta):
 
 class Metadata:
     def __init__(self):
-        self.cache = {}
+        self.cache = collections.OrderedDict()
 
     def clear_cache(self):
         self.cache.clear()
 
+    def _evict_if_needed(self):
+        while len(self.cache) > CACHE_MAX_SIZE:
+            self.cache.popitem(last=False)
+
     def get(self, filename):
-        # check cache
         meta = self.cache.get(filename)
         if meta:
+            self.cache.move_to_end(filename)
             return meta
 
-        # try to read actual metadata
         meta = self.read(filename)
         if meta:
             self.cache[filename] = meta
+            self._evict_if_needed()
             return meta
 
-        # no metadata, fallback to pixbuf method
         meta = self.read_via_pixbuf(filename)
         self.cache[filename] = meta
+        self._evict_if_needed()
         return meta
 
     def get_cached(self, filename):
@@ -62,7 +67,6 @@ class Metadata:
 
             meta["SourceFile"] = {"desc": "Source File", "val": meta["SourceFile"]}
 
-            # also cache the most important part
             needs_rot = needs_rotation(meta)
             stat = os.stat(filename)
 
@@ -78,9 +82,6 @@ class Metadata:
             }
 
             if ext(filename) == ".svg":
-                # svg sizing is special, exiftool could return things like "270mm" which causes
-                # exceptions downstream, as width and height are expected to be numbers.
-                # So use size from pixbuf, it works OK for svgs.
                 meta_svg = self.read_via_pixbuf(filename)
                 result["width"] = meta_svg["width"]
                 result["height"] = meta_svg["height"]
@@ -88,7 +89,7 @@ class Metadata:
             return result
 
         except Exception:
-            logging.exception("Could not parse meta-info for %s" % filename)
+            logging.exception("Could not parse meta-info for %s", filename)
             return None
 
 

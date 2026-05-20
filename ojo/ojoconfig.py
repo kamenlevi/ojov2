@@ -20,7 +20,7 @@ __all__ = ["project_path_not_found", "get_data_file", "get_data_path"]
 # files). By default, this is ../data, relative your trunk layout
 __ojo_data_directory__ = "../data/"
 __license__ = "GPL-3"
-__version__ = "0.2"
+__version__ = "2.0"
 
 import os
 
