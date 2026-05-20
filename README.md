@@ -1,83 +1,127 @@
-![Ojo Icon 128x128](http://i.imgur.com/C8RZmp2.png)
+# ojov2 - A fast and modern image viewer for Linux
 
-# Ojo - a fast and pretty image viewer. [pronounced 'oho']
+A major overhaul of [peterlevi/ojo](https://github.com/peterlevi/ojo). Same great design, completely reworked internals.
 
-## Ojo's goals:
+## What's new in v2
 
-1. Ojo's general goal is to become the best image viewer for photography-related work on Linux. To serve as the first step in organizing images.
-2. It should start and show a single image as fast as possible - 90% of the time this is all that an image viewer is used for [it does now, need to keep it this way]
-3. It should look great and be very unobstrusive when viewing images, so as not to distract from the main content
-4. It should support RAW - this is lacking in most other images viewers. [it does now, for viewing, no export options]
-5. It should be easy to quickly zoom-in to 100% to a certain part of the image. [we have zooming to 100% now and fit-to-window, but no other-finer grain zooming options]
-6. It should provide some simple but convenient Trash, Copy and Move functionality. [nothing of these yet]
+- All crash-causing bugs fixed (Python 3 / Pillow 10+ / GTK 3.20+ compatibility)
+- Dramatically faster folder loading (batched rendering, no artificial delays)
+- File operations: **move**, **copy**, **delete**, **trash** - single files or batches
+- Multi-select: `Ctrl+Click` to toggle, `Shift+Click` for range selection
+- Right-click context menu on images
+- Removed jQuery and Underscore.js dependencies (pure vanilla JS)
+- Support for modern image formats: WebP, AVIF, HEIC/HEIF, JPEG XL
+- WebKit2 4.0 and 4.1 auto-detection
+- LRU metadata cache (no more unbounded memory growth)
+- Modern Python packaging with pyproject.toml
 
-## Tech stack
-Ojo is based on these technologies: Python, GTK and HTML/JS/CSS with jQuery in an embedded WebKit.
-The amazing ExifTool by Phil Harvey (https://exiftool.org/) is used for reading metadata from images.
+## Requirements
+
+- Python 3.8+
+- GTK 3 with PyGObject (`gir1.2-gtk-3.0`)
+- WebKit2 GTK (`gir1.2-webkit2-4.0` or `gir1.2-webkit2-4.1`)
+- GExiv2 (`gir1.2-gexiv2-0.10`)
+- Pillow (`python3-pil` or `pip install Pillow`)
+- Perl (for the bundled ExifTool)
 
 ## Installation
-To install on Ubuntu, Mint or other Ubuntu derivatives:
-```
-sudo add-apt-repository -y ppa:ojo/daily
-sudo apt-get update
-sudo apt-get install ojo
+
+### Ubuntu / Debian
+
+```bash
+sudo apt install python3 python3-gi python3-pil gir1.2-gtk-3.0 \
+    gir1.2-webkit2-4.1 gir1.2-gexiv2-0.10 gir1.2-gdkpixbuf-2.0 perl
 ```
 
-## Run from code and contribute
-1. First install ojo from the PPA above, this would pull all necessary dependencies. Alternatively, manually install the dependencies listed in [debian/control](debian/control).
-2. Clone repo
-3. Run [bin/ojo](bin/ojo), ojo should start.
-4. Hack away, and open a pull-request when ready, or better - immediately once you decide what you want do. For new features, please sync with me before you start - peterlevi AT peterlevi.com. 
+If `gir1.2-webkit2-4.1` is not available (Ubuntu 22.04), use `gir1.2-webkit2-4.0` instead.
+
+### Arch Linux
+
+```bash
+sudo pacman -S python python-gobject python-pillow gtk3 webkit2gtk-4.1 gexiv2 perl
+```
+
+### Fedora
+
+```bash
+sudo dnf install python3 python3-gobject python3-pillow gtk3 webkit2gtk4.1 gexiv2 perl
+```
+
+## Running
+
+### From source (recommended)
+
+```bash
+git clone https://github.com/kamenlevi/ojov2.git
+cd ojov2
+python3 bin/ojo                    # opens the Pictures folder
+python3 bin/ojo /path/to/folder    # opens a specific folder
+python3 bin/ojo /path/to/image.jpg # opens a specific image
+```
+
+### As a module
+
+```bash
+cd ojov2
+python3 -m ojo.ojo                 # opens the Pictures folder
+python3 -m ojo.ojo /path/to/image  # opens a specific file
+```
 
 ## Keyboard shortcuts
 
-#### Browse and image modes
-`Enter` - toggles between single image / browse mode  
-`F11` - toggles fullscreen  
-`Esc` - clear Search, close EXIF info display, or exit Ojo entirely  
-`Esc` / `Alt-F4` - exit  
-`Ctrl-I` - show or hide EXIF info for the curent image 
+### Both modes
+| Key | Action |
+|-----|--------|
+| `Enter` | Toggle between image / browse mode |
+| `F11` | Toggle fullscreen |
+| `Esc` | Clear search / close EXIF / go to browse / exit |
+| `Ctrl+I` | Show or hide EXIF info |
+| `Ctrl+D` | Toggle window decoration |
 
-#### Image mode:
+### Image mode
+| Key | Action |
+|-----|--------|
+| `Arrows` / `PgUp/PgDn` | Navigate between images |
+| `Home` / `End` | First / last image |
+| `Z` | Toggle zoom (100% / fit-to-window) |
+| `1` or `0` | Zoom to 100% |
+| `/` or `*` | Fit to window |
+| `Q` | Quit |
+| Click and hold | Zoom to point, drag to look around |
 
-`Arrows` and `PgUp/PgDown` - move back and forth between images  
-`Home` / `End` - go to first/last image  
-Press and hold mouse to zoom to specific point at 100%, then hold and move to "look around"  
-`Z` - toggles zoom between 100% and Fit-to-window   
-(Partial zooming is not supported yet)  
+### Browse mode
+| Key | Action |
+|-----|--------|
+| `Arrows` / `PgUp/PgDn` | Navigate |
+| `Home` / `End` | First / last item |
+| `Tab` | Switch between files and folders pane |
+| `Backspace` / `Ctrl+Up` | Go up one folder |
+| `Ctrl+/` | Jump to filesystem root |
+| `Ctrl+Left/Right` | History back / forward |
+| `Ctrl++` / `Ctrl+-` | Increase / decrease thumbnail size |
+| `F5` | Reload folder |
+| `Ctrl+F5` | Recreate all thumbnails |
+| `Ctrl+F` or just type | Search / filter |
+| `Delete` | Move selected file to trash |
+| `Ctrl+Click` | Toggle multi-select |
+| `Shift+Click` | Select range |
+| Right-click | Context menu (copy, move, trash, delete) |
 
-#### Browse mode:
+## File operations
 
-`Arrows` and `PgUp/PgDown` - navigate around  
-`Home` / `End` - go to first/last image or folder
-`Tab` / `Shift-Tab` - switch focus between files and folders list   
-`Enter` - select currently active link  
-`Backspace` / `Alt-Up` / `Ctrl-Up` - move one folder up  
-`Ctrl-/` - jump to the filesystem root  
-`Alt-Left` / `Alt-Right` - go back / go forward in history  
-`Ctrl +/=` / `Ctrl -` - increase / decrease size of the thumbnails  
-`F5` - reload current folder (file changes are not reflected automatically)  
-`Ctrl-F5` - refresh/recreate all thumbnails in the current folder  
-`Ctrl-F` or `type text directly` - enter search/filter mode.  
-Use this to filter images, folders and commands.  
-E.g. type `.jpg` to see just JPEG files. Or type `date` to focus the `Sort by date` command.
-The filtered view over the images remains if you go into Image mode and start cycling the images.
-Press `Esc` to clear the filter and exit search mode (but keep in mind a second `Esc` will exit Ojo).
+Right-click on any image (or a multi-selected group) to get the context menu:
 
-## Screenshots
-Run Ojo with no parameters or by passing a path to a folder with images to start in Browse mode. Or press Enter while viewing a single image to enter Browse mode.
-![Ojo - Browse mode](https://user-images.githubusercontent.com/1457048/83980909-f81ebb80-a921-11ea-94a3-8ffeb567bb6f.png)
+- **Copy to...** - copy files to a chosen folder
+- **Move to...** - move files to a chosen folder
+- **Move to Trash** - send to `~/.local/share/Trash`
+- **Delete permanently** - remove files from disk
 
-Run Ojo with a path to an image to open it directly, or press Enter while in browse mode to open the selected image.
-![Ojo - Single image view](https://user-images.githubusercontent.com/1457048/83980913-fc4ad900-a921-11ea-96a1-15715572e5ef.png)
+You can also press `Delete` to quickly trash the currently selected file.
 
-The convenient search and filtering is always at your tips - directly start typing words while in Browse mode and Ojo will filter any files, folders, bookmarks, recent files or options that match all the typed words. Use this also to filter by extension, e.g. type ".cr3".
-![Search and filtering](https://user-images.githubusercontent.com/1457048/83981136-eccc8f80-a923-11ea-8175-c3a3c3eadd3c.png)
+## Tech stack
 
-Full EXIF viewing with search is available too, coming directly from the bundled amazing ExifTool by Phil Harvey (https://exiftool.org/).
-![EXIF Info using ExifTool](https://user-images.githubusercontent.com/1457048/83981137-ee965300-a923-11ea-8e31-95d8b5d2715f.png)
+Python 3, GTK 3, vanilla HTML/JS/CSS in an embedded WebKit2, Pillow for image processing, and the bundled [ExifTool](https://exiftool.org/) by Phil Harvey for metadata.
 
-Ojo in the Launcher.
-![Ojo in the Launcher](https://user-images.githubusercontent.com/1457048/83980930-1e445b80-a922-11ea-98c3-92ce08c17a26.png)
+## Credits
 
-
+Original ojo by [Peter Levi](https://github.com/peterlevi/ojo) (GPL-3.0).
